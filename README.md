@@ -453,7 +453,7 @@ docs/SCALE.md        a million seeded values: before/after measurements
 prototype/veil/      the package (proxy, engine, guard, seeders, database tool, API adapters, CLI)
 prototype/veil_dev/  development harness: audits, fake models, bypass matrix, fuzzer, pilot, scale (not packaged)
 prototype/tests/     test suite
-prototype/scripts/   dev databases, dataset fetch, evaluation, Homebrew formula generator
+prototype/scripts/   dev databases, dataset fetch, evaluation
 ```
 
 ## Acknowledgements
