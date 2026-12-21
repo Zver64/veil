@@ -131,6 +131,8 @@ jobs:
     name: build veil.exe (Windows)
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: write  # publishes the build as the windows-latest release
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -157,3 +159,15 @@ jobs:
         with:
           name: veil-windows
           path: prototype/packaging/dist/veil
+      - name: Release (windows-latest, replaced by every build of main)
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd packaging/dist && 7z a -tzip -bso0 ../veil-windows.zip veil)
+          gh release delete windows-latest --yes --cleanup-tag || true
+          gh release create windows-latest packaging/veil-windows.zip --target "$GITHUB_SHA" \
+            --title "veil for Windows (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Unzip and run veil\\veil.exe."
