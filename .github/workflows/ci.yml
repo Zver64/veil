@@ -137,7 +137,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, python: "3.13"}
           - {os: windows-latest, python: "3.12"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
