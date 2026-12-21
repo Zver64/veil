@@ -28,7 +28,8 @@ class Window:
         self.tray = None
 
         self.root = tk.Tk()
-        self.root.title("Veil — обезличивание данных")
+        from .version import VERSION
+        self.root.title(f"Veil {VERSION} — обезличивание данных")
         self.root.geometry("900x680")
         self.root.minsize(760, 560)
         try:

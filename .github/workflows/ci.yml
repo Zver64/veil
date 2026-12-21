@@ -132,7 +132,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
-      contents: write  # publishes the build as the windows-latest release
+      contents: write  # publishes the build as the only release
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -140,6 +140,15 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --locked
+      - name: Version (major.minor from pyproject.toml, then the build number)
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(python -c "import tomllib; v = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; print('.'.join(v.split('.')[:2]), end='')")
+          version="$base.${{ github.run_number }}"
+          echo "VERSION = \"$version\"" > veil/app/version.py
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build
         shell: bash
         run: packaging/build.sh
@@ -165,15 +174,18 @@ jobs:
         with:
           name: veil-windows
           path: prototype/packaging/dist/Veil
-      - name: Release (windows-latest, replaced by every build of main)
+      - name: Release (one release, replaced by every build of main)
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          (cd packaging/dist && 7z a -tzip -bso0 ../veil-windows.zip Veil)
-          gh release delete windows-latest --yes --cleanup-tag || true
-          gh release create windows-latest packaging/veil-windows.zip --target "$GITHUB_SHA" \
-            --title "veil for Windows (latest build)" \
+          zip="Veil-$VERSION-windows.zip"
+          (cd packaging/dist && 7z a -tzip -bso0 "../$zip" Veil)
+          for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
+            gh release delete "$tag" --yes --cleanup-tag
+          done
+          gh release create "v$VERSION" "packaging/$zip" --target "$GITHUB_SHA" --title "Veil $VERSION" \
             --notes "Built from ${GITHUB_SHA::7}. Unzip and run Veil\\Veil.exe."
