@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import zipfile
 import json
 import os
 from typing import Iterable
@@ -18,7 +19,7 @@ from ..detect import KnownValues
 from .core import Container, Report
 from .sql import run
 
-EXTS = {".json", ".jsonl", ".ndjson", ".csv"}
+EXTS = {".json", ".jsonl", ".ndjson", ".csv", ".xlsx"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".veil", "captures"}
 
 
@@ -46,11 +47,43 @@ def _csv_rows(path: str) -> list[dict]:
     return list(csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter))
 
 
+def _cell(v):
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)  # an INN or phone typed into Excel as a number
+    return v if v is None or isinstance(v, str) else str(v)
+
+
+def _xlsx_rows(path: str) -> dict[str, list[dict]]:
+    """Excel workbook: one table per sheet, the first non-empty row is the header."""
+    from openpyxl import load_workbook
+    name = os.path.splitext(os.path.basename(path))[0]
+    wb = load_workbook(path, read_only=True, data_only=True)
+    out: dict[str, list[dict]] = {}
+    try:
+        for ws in wb.worksheets:
+            header, recs = None, []
+            for row in ws.iter_rows(values_only=True):
+                cells = [_cell(v) for v in row]
+                if header is None:
+                    if any(c not in (None, "") for c in cells):
+                        header = [str(c).strip() if c not in (None, "") else f"column{i + 1}" for i, c in enumerate(cells)]
+                    continue
+                if any(c not in (None, "") for c in cells):
+                    recs.append({h: c for h, c in zip(header, cells) if c not in (None, "")})
+            if recs:
+                out[name if len(wb.worksheets) == 1 else f"{name}.{ws.title}"] = recs
+    finally:
+        wb.close()
+    return out
+
+
 def _records(path: str) -> dict[str, list[dict]]:
     name = os.path.splitext(os.path.basename(path))[0]
     ext = os.path.splitext(path)[1].lower()
     if ext == ".csv":
         return {name: _csv_rows(path)}
+    if ext == ".xlsx":
+        return _xlsx_rows(path)
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     if ext in (".jsonl", ".ndjson"):
@@ -91,7 +124,7 @@ def seed_files(known: KnownValues, paths: Iterable[str], max_bytes: int = 50_000
             continue
         try:
             groups = _records(path)
-        except (ValueError, UnicodeError, csv.Error):
+        except (ValueError, UnicodeError, csv.Error, KeyError, OSError, zipfile.BadZipFile):
             continue
         for name, recs in groups.items():
             key = next((k for k in ("id", "pk", "_id", "uuid") if recs and k in recs[0]), None)

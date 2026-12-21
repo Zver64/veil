@@ -128,7 +128,7 @@ jobs:
         run: uv run pytest -v -rs --durations=15
 
   build-windows:
-    name: build veil.exe (Windows)
+    name: build Veil.exe (Windows)
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -143,22 +143,28 @@ jobs:
       - name: Build
         shell: bash
         run: packaging/build.sh
-      - name: Smoke test (proxy starts with the Russian detector)
+      - name: Smoke test (CLI mode and window mode start the proxy with the Russian detector)
         shell: bash
         run: |
           set -euo pipefail
           export VEIL_HOME="$RUNNER_TEMP/veilhome" NO_PROXY=127.0.0.1
           export VEIL_VAULT_KEY=$(python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())")
           export VEIL_TOKEN_SECRET=$(python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())")
-          packaging/dist/veil/veil.exe proxy --port 8799 --detector ru > "$RUNNER_TEMP/veil.log" 2>&1 &
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8799/veil/health > health.json && break; sleep 2; done
-          cat "$RUNNER_TEMP/veil.log"
-          cat health.json
-          grep -q '"ner": true' health.json
+          check() {  # port: waits for the proxy, prints its health, fails without the detector
+            for i in $(seq 1 60); do curl -sf "http://127.0.0.1:$1/veil/health" > health.json && break; sleep 2; done
+            cat "$VEIL_HOME/app.log" 2>/dev/null || true
+            cat health.json && grep -q '"ner": true' health.json
+          }
+          packaging/dist/Veil/Veil.exe proxy --port 8798 --detector ru &
+          check 8798
+          packaging/dist/Veil/Veil.exe &
+          check 8799
+          grep -q '"upstream": "https://chatgpt.com"' health.json
+          taskkill //F //IM Veil.exe || true
       - uses: actions/upload-artifact@v4
         with:
           name: veil-windows
-          path: prototype/packaging/dist/veil
+          path: prototype/packaging/dist/Veil
       - name: Release (windows-latest, replaced by every build of main)
         if: github.ref == 'refs/heads/main'
         shell: bash
@@ -166,8 +172,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          (cd packaging/dist && 7z a -tzip -bso0 ../veil-windows.zip veil)
+          (cd packaging/dist && 7z a -tzip -bso0 ../veil-windows.zip Veil)
           gh release delete windows-latest --yes --cleanup-tag || true
           gh release create windows-latest packaging/veil-windows.zip --target "$GITHUB_SHA" \
             --title "veil for Windows (latest build)" \
-            --notes "Built from ${GITHUB_SHA::7}. Unzip and run veil\\veil.exe."
+            --notes "Built from ${GITHUB_SHA::7}. Unzip and run Veil\\Veil.exe."

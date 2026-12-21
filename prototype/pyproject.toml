@@ -39,6 +39,8 @@ bedrock = ["botocore>=1.43.115"]
 ner = ["gliner>=0.2.29", "onnxruntime>=1.31.0"]
 # Russian detector (veil/ru): rules, pymorphy3 morphology, Natasha NER. No torch, models bundled.
 ru = ["natasha>=1.6.0", "pymorphy3>=2.0.6"]
+# Windows app (veil.app): window, tray icon and Excel sources
+app = ["veil-proxy[ru]", "openpyxl>=3.1", "pystray>=0.19", "pillow>=10"]
 mssql = ["pymssql>=2.3"]  # not in `all`: building it from source needs FreeTDS
 snowflake = ["snowflake-connector-python>=3.12"]  # not in `all`: large
 all = ["veil-proxy[postgres,mysql,mongo,redis,bedrock]"]
@@ -55,7 +57,7 @@ dev = [
     "openai>=3.35.1",
     "pytest>=8",
     "pyyaml>=6.0.3",
-    "veil-proxy[all,ru]",
+    "veil-proxy[all,ru,app]",
 ]
 
 [tool.uv.sources]
