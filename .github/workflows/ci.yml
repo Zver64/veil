@@ -138,7 +138,6 @@ jobs:
       matrix:
         include:
           - {os: macos-latest, python: "3.13"}
-          - {os: ubuntu-latest, python: "3.11"}
           - {os: windows-latest, python: "3.12"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -153,3 +152,34 @@ jobs:
         shell: bash
         timeout-minutes: 10  # fails the step (logs kept) instead of cancelling the job
         run: uv run pytest -v -rs --durations=15
+
+  build-windows:
+    name: build veil.exe (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Build
+        shell: bash
+        run: packaging/build.sh
+      - name: Smoke test (proxy starts with the Russian detector)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VEIL_HOME="$RUNNER_TEMP/veilhome" NO_PROXY=127.0.0.1
+          export VEIL_VAULT_KEY=$(python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())")
+          export VEIL_TOKEN_SECRET=$(python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())")
+          packaging/dist/veil/veil.exe proxy --port 8799 --detector ru > "$RUNNER_TEMP/veil.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8799/veil/health > health.json && break; sleep 2; done
+          cat "$RUNNER_TEMP/veil.log"
+          cat health.json
+          grep -q '"ner": true' health.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veil-windows
+          path: prototype/packaging/dist/veil

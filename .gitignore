@@ -25,3 +25,7 @@ references/
 .DS_Store
 .idea/
 .vscode/
+
+# PyInstaller output
+prototype/packaging/build/
+prototype/packaging/dist/
