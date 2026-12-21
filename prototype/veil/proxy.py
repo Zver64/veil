@@ -25,13 +25,31 @@ from .anthropic import Policy, StreamRewriter, redact_request, rehydrate_respons
 from .engine import Veil
 import dataclasses
 
-from . import cloud, display, quasi
+from . import cloud, display, quasi, wsrelay
 from .guard import Guard
 from .openai import ChatStreamRewriter, is_chat_path, redact_chat_request, rehydrate_chat_response
 from .responses import (ResponsesStreamRewriter, is_responses_path, redact_responses_request,
                         rehydrate_responses_body)
 
 HOP = {"host", "content-length", "connection", "accept-encoding", "transfer-encoding", "keep-alive"}
+
+
+def decode_body(raw: bytes, encoding: str | None) -> tuple[bytes, bool]:
+    """Codex signed in with ChatGPT sends zstd-compressed request bodies. veil reads and redacts
+    the plain body and forwards it uncompressed (the content-encoding header is dropped)."""
+    enc = (encoding or "").strip().lower()
+    if not raw or enc in ("", "identity"):
+        return raw, False
+    if enc == "zstd":
+        import io, zstandard
+        return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read(), True
+    if enc in ("gzip", "x-gzip"):
+        import gzip
+        return gzip.decompress(raw), True
+    if enc == "deflate":
+        import zlib
+        return zlib.decompress(raw), True
+    raise ValueError(f"unsupported content-encoding {enc}")
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -122,6 +140,8 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
             self.wfile.write(body)
 
         def do_GET(self):
+            if (self.headers.get("upgrade") or "").lower() == "websocket":
+                return self._websocket()
             if self.path.split("?")[0] == "/veil/health":  # local only; never values
                 if not self._local_only():
                     return
@@ -144,7 +164,58 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
             if self.path.split("?")[0] in ("/veil/hook/pre", "/veil/hook/post"):
                 veil.quasi_mode = quasi.mode(home())
                 return self._hook(raw)
+            try:
+                raw, self._decoded = decode_body(raw, self.headers.get("content-encoding"))
+            except Exception as e:  # fail closed: a body veil cannot read is never forwarded
+                return self._fail(400, f"veil could not decode request body: {type(e).__name__}")
             self._forward(raw)
+
+        def _websocket(self):
+            """Responses API over WebSocket (Codex signed in with ChatGPT): see veil/wsrelay.py."""
+            provider, path = cloud.split_prefix(self.path)
+            if provider or not is_responses_path(path) or not openai_upstream:
+                return self._fail(426, "veil: WebSocket is supported only for the Responses API")
+            mode = display.resolve(self.headers, home(), forced_tokens=not policy.display_real)
+            self.pol = dataclasses.replace(policy, display_real=mode == "real")
+            veil.quasi_mode = quasi.mode(home())
+
+            def on_response(exch: dict, rw) -> None:
+                exch["model_view"], exch["status"] = rw.view, 101
+                if observer:
+                    observer(exch)
+
+            wsrelay.relay(self, wsrelay.ws_url(openai_upstream, path),
+                          wsrelay.Policy(self._redact_ws_message, lambda: ResponsesStreamRewriter(veil, self.pol),
+                                         on_response), log)
+
+        def _redact_ws_message(self, body: dict) -> dict:
+            """One client message of the WebSocket: the same pipeline as an HTTPS request."""
+            t0 = time.perf_counter()
+            exch = {"path": self.path, "transport": "websocket", "original": body, "sent": None,
+                    "model_view": None, "status": None, "findings": [], "veil_ms": 0.0, "upstream_ms": 0.0,
+                    "headers": {k.lower(): v for k, v in self.headers.items() if k.lower() == "user-agent"}}
+            kind = body.get("type")
+            veil.vault.refresh()
+            before = veil.vault.version
+            if kind == "response.create":
+                meta = {k: body[k] for k in ("type", "previous_response_id") if k in body}
+                rest = {k: v for k, v in body.items() if k not in meta}
+                # with previous_response_id the server keeps earlier input: add the notice once
+                red = redact_responses_request(veil, rest, notice=self.pol.notice and "previous_response_id" not in meta)
+                with guard_lock:
+                    red, findings = guard.enforce(red)
+                exch["findings"] = [f.__dict__ for f in findings]
+                blocked = [f for f in findings if not f.repaired and not f.allowed]
+                if blocked:
+                    raise ValueError(f"{len(blocked)} real value(s) in unrepairable field(s)")
+                sent = {**meta, **red}
+            else:  # response.interrupt and future control messages
+                sent = {"type": kind, **veil.redact_json({k: v for k, v in body.items() if k != "type"})}
+            exch["sent"] = sent
+            exch["veil_ms"] = (time.perf_counter() - t0) * 1000
+            print(f"[veil] {self.path} ws {kind} new_tokens={veil.vault.version - before} "
+                  f"vault={len(veil.vault.tokens())}", file=log)
+            return exch
 
         def _forward(self, raw: bytes | None):
             exch = {"path": self.path, "original": None, "sent": None, "model_view": None,
@@ -217,7 +288,8 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
                                          for f in reversed(traceback.extract_tb(e.__traceback__)))
                     print(f"[veil] redaction error {type(e).__name__} at {frames}", file=log)
                     return self._fail(502, f"veil could not redact request: {type(e).__name__}")
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != display.HEADER}
+            dropped = HOP | {display.HEADER} | ({"content-encoding"} if getattr(self, "_decoded", False) else set())
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in dropped}
             headers["accept-encoding"] = "identity"
             url = (target or upstream).rstrip("/") + path
             if api == "bedrock" or (api is None and target == bedrock_upstream and bedrock_upstream):

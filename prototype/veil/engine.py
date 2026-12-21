@@ -14,7 +14,7 @@ from .vault import Vault
 
 
 # The person code inside each token shape: user_mz5z, user_mz5z+2@…, User Mz5z, First_Mz5z, Mz5z Example Street
-PHONE_TOKEN = re.compile(r"\+1-\d{3}-555-01\d\d")  # tokens.render(kind="phone")
+PHONE_TOKEN = re.compile(r"\+1-\d{3}-555-01\d\d|\+7 \(9\d\d\) 555-\d\d-\d\d")  # tokens.render: phone, phone_ru
 TOKEN_CODE = re.compile(r"(?:user_|User |First_|Last_|card_|secret_)([A-Za-z2-9]{4,6})|^([A-Za-z2-9]{4,6}) Example Street")
 
 
@@ -109,7 +109,7 @@ class Veil:
         """A phone-pattern hit that is (part of) one of our own phone pseudonyms: a model
         searching LIKE '%408-555-0133%' for +1-408-555-0133. Re-redacting it would mint a
         second pseudonym for the first one's digits. Seeded values are never skipped."""
-        if span.kind != "phone" or span.priority >= 10:
+        if span.kind not in ("phone", "phone_ru") or span.priority >= 10:
             return False
         if self._phone_pieces[0] != self.vault.version:
             self._phone_pieces = (self.vault.version, {re.sub(r"\D", "", t)[-10:] for t in self.vault._by_token

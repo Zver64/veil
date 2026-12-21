@@ -13,6 +13,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Topic :: Security",
 ]
@@ -20,6 +21,8 @@ dependencies = [
     "cryptography>=50.0.2",
     "httpx>=0.27",
     "pyahocorasick>=2.3.1",
+    "websockets>=17",
+    "zstandard>=0.23",
 ]
 
 [project.urls]
@@ -34,6 +37,8 @@ mongo = ["pymongo>=4.19.0"]
 redis = ["redis>=8.1.0"]
 bedrock = ["botocore>=1.43.115"]
 ner = ["gliner>=0.2.29", "onnxruntime>=1.31.0"]
+# Russian detector (veil/ru): rules, pymorphy3 morphology, Natasha NER. No torch, models bundled.
+ru = ["natasha>=1.6.0", "pymorphy3>=2.0.6"]
 mssql = ["pymssql>=2.3"]  # not in `all`: building it from source needs FreeTDS
 snowflake = ["snowflake-connector-python>=3.12"]  # not in `all`: large
 all = ["veil-proxy[postgres,mysql,mongo,redis,bedrock]"]
@@ -50,7 +55,7 @@ dev = [
     "openai>=3.35.1",
     "pytest>=8",
     "pyyaml>=6.0.3",
-    "veil-proxy[all]",
+    "veil-proxy[all,ru]",
 ]
 
 [tool.uv.sources]

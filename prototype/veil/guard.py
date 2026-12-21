@@ -29,7 +29,9 @@ from .match import Matcher, Prefixes
 UNREPAIRABLE = ("thinking", "signature", "redacted_thinking")
 WITHHELD = ("[veil: output withheld - it contained personal data in an escaped/encoded form "
             "(e.g. sed -n l, octal or \\x escapes). Read the data normally; values are pseudonymised.]")
-PATTERN_KINDS = {"email", "phone", "ipv4", "card", "secret", "id_number"}
+PATTERN_KINDS = {"email", "phone", "ipv4", "card", "secret", "id_number",
+                 # Russian rules (veil/ru): checksum-validated identifiers and fixed formats
+                 "phone_ru", "inn10", "inn12", "snils", "ogrn13", "ogrn15", "passport_ru", "bank_account", "bik"}
 # Protocol structure, never content: a seeded last name "Read" must not rename the Read tool.
 STRUCTURAL = {"type", "id", "tool_use_id", "role", "cache_control", "media_type", "signature"}
 TOOL_BLOCKS = {"tool_use", "server_tool_use", "mcp_tool_use", "tool_reference"}

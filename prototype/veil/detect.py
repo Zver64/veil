@@ -45,6 +45,21 @@ def set_allowlist(values) -> None:
 # A standalone name part that is also a common word (Code, Read, Mark, Silk, Will) would rewrite
 # ordinary text ("Claude Code", the Read tool). The full name ("Ann Code") is still seeded.
 WORD_FILTERED_KINDS = {"first_name", "last_name", "username"}
+# Russian names change with grammatical case (Иванов Пётр -> Иванову Петру): with the `ru` extra
+# installed, every case form is seeded too, in one group, so the vault gives them one code.
+NAME_KINDS = {"name", "first_name", "last_name"}
+_RU_MORPH: object = None
+
+
+def _ru_morph():
+    global _RU_MORPH
+    if _RU_MORPH is None:
+        try:
+            from .ru import morph
+            _RU_MORPH = morph
+        except ImportError:
+            _RU_MORPH = False
+    return _RU_MORPH or None
 
 ROLE_LOCALS = {"info", "sales", "support", "contact", "admin", "hello", "office", "billing", "noreply",
                "no-reply", "team", "help", "service", "accounts", "marketing", "press", "jobs", "careers",
@@ -148,7 +163,7 @@ class KnownValues:
         self._new_values: list[str] = []
         self._base_guard = None
 
-    def add(self, value: str, kind: str, group: str | None = None) -> None:
+    def add(self, value: str, kind: str, group: str | None = None, _inflect: bool = True) -> None:
         value = value.strip()
         if not value or value.lower() in STOPWORDS or value.lower() in ALLOW:
             return
@@ -156,9 +171,23 @@ class KnownValues:
             return
         if kind in WORD_FILTERED_KINDS and " " not in value and value.lower() in COMMON_WORDS:
             return
+        if kind in ("id_number", "phone"):
+            from .ru.rules import refine_kind  # stdlib only: no extra needed
+            kind = refine_kind(kind, value)
+        morph = _ru_morph() if kind in NAME_KINDS else None
+        forms: tuple[str, ...] = ()
+        if morph and morph.has_cyrillic(value):
+            # a lone Вера or Мороз is more often a word than a name; the full name is still seeded
+            if kind in WORD_FILTERED_KINDS and morph.is_common_word(value):
+                return
+            if _inflect:
+                forms = morph.case_forms(value)
+                group = group or "ru-person\x00" + morph.person_key(value)
         if value in self._entries:  # first source wins: keeps a person's group when
             return                  # the value is repeated elsewhere (e.g. BillingAddress)
         self._entries[value] = (kind, group)
+        for form in forms:
+            self.add(form, kind, group, _inflect=False)
         self._new_needles.append(value)
         self._new_values.append(value)
         for alias in encoded_forms(value, kind):

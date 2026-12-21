@@ -19,6 +19,7 @@ import hmac
 # No 0/o/1/l: tokens are read by humans and models, avoid look-alikes.
 ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
 RESERVED_EMAIL_DOMAIN = "example.test"  # RFC 2606/6761 reserved, never routable
+RU_FIXED = {"phone_ru", "inn10", "inn12", "snils", "ogrn13", "ogrn15", "passport_ru"}
 
 
 def code(secret: bytes, material: str, length: int = 4) -> str:
@@ -36,6 +37,43 @@ def _digits(secret: bytes, material: str, count: int) -> str:
     return "".join(str(b % 10) for b in digest[:count])
 
 
+def _check_inn(d: str) -> str:
+    w1 = [2, 4, 10, 3, 5, 9, 4, 6, 8] if len(d) == 9 else [7, 2, 4, 10, 3, 5, 9, 4, 6, 8]
+    d += str(sum(int(a) * b for a, b in zip(d, w1)) % 11 % 10)
+    if len(d) == 11:
+        w2 = [3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8]
+        d += str(sum(int(a) * b for a, b in zip(d, w2)) % 11 % 10)
+    return d
+
+
+def _check_snils(d: str) -> str:
+    total = sum(int(d[i]) * (9 - i) for i in range(9))
+    while total > 101:
+        total %= 101
+    return d + f"{0 if total in (100, 101) else total:02d}"
+
+
+def render_ru(kind: str, c: str, secret: bytes) -> str | None:
+    """Russian identifiers keep their shape and checksum, so code that validates or
+    normalises them still works on the pseudonym. Ranges real values never use: INN of
+    region 00, SNILS below 001-001-998, OGRN of region 00, passport series 00 0x."""
+    if kind == "phone_ru":
+        d = _digits(secret, c, 6)
+        return f"+7 (9{d[0]}{d[1]}) 555-{d[2]}{d[3]}-{d[4]}{d[5]}"
+    if kind in ("inn10", "inn12"):
+        return _check_inn("00" + _digits(secret, c, 7 if kind == "inn10" else 8))
+    if kind == "snils":
+        s = _check_snils("000" + _digits(secret, c, 6))
+        return f"{s[:3]}-{s[3:6]}-{s[6:9]} {s[9:]}"
+    if kind in ("ogrn13", "ogrn15"):
+        body = ("12600" if kind == "ogrn13" else "32600") + _digits(secret, c, 7 if kind == "ogrn13" else 9)
+        return body + str(int(body) % (11 if kind == "ogrn13" else 13) % 10)
+    if kind == "passport_ru":
+        d = _digits(secret, c, 7)
+        return f"00 0{d[0]} {d[1:]}"
+    return None
+
+
 def render(kind: str, c: str, secret: bytes, n: int = 1) -> str:
     """Render a token of the given kind from code `c`.
 
@@ -44,6 +82,11 @@ def render(kind: str, c: str, secret: bytes, n: int = 1) -> str:
     kinds (phone, ipv4) have small spaces; the vault retries on collision.
     """
     v = "" if n == 1 else str(n)  # n-th value of this kind for the same person
+    if n > 1 and kind in RU_FIXED:
+        c = f"{c}#{n}"  # fixed formats: another number, derived from the same code
+    ru = render_ru(kind, c, secret)
+    if ru is not None:
+        return ru
     if kind == "username":
         return f"user_{c}" + (f"_{v}" if v else "")
     if kind == "email":  # plus-addressing keeps it a valid email of the same person

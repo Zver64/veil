@@ -7,8 +7,8 @@
   veil rehydrate < file            map tokens back to real values
   veil display [real|tokens]       what you see in answers (default real; tokens for screen shares)
   veil reveal [FILE]               pseudonyms -> real values (alias of rehydrate)
-  veil share [FILE]                real values -> pseudonyms, safe to paste into tickets/chat
-  veil proxy [--port 8787]         run the ANTHROPIC_BASE_URL proxy
+  veil share [FILE] [--detector D] real values -> pseudonyms, safe to paste into tickets/chat
+  veil proxy [--port 8787] [--detector D]  run the ANTHROPIC_BASE_URL proxy; D: gliner, ru, module:Class
   veil hook pre|post               Claude Code PreToolUse/PostToolUse hook
   veil audit [--driver ...]        run an agent session through veil, report what the LLM received
   veil init [PROJECT]              detect + seed sources, route Claude Code through veil (project-local)
@@ -24,7 +24,7 @@ import argparse
 import json
 import sys
 
-from . import state
+from . import detectors, state
 from .anthropic import Policy
 from .sources import seed, seed_environment
 
@@ -297,10 +297,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("mode", nargs="?", choices=["warn", "redact", "off"])
     for name in ("reveal", "share"):
         s = sub.add_parser(name); s.add_argument("file", nargs="?", default="-")
+    s.add_argument("--detector", metavar="NAME", help="free-text detector: gliner, ru or module:Class")
     s = sub.add_parser("proxy"); s.add_argument("--port", type=int, default=8787)
     s.add_argument("--upstream", default="https://api.anthropic.com")
     s.add_argument("--show-tokens", action="store_true", help="don't rehydrate assistant text")
     s.add_argument("--ner", action="store_true", help="NER layer for free text (pip install veil[ner])")
+    s.add_argument("--detector", metavar="NAME",
+                   help="free-text detector: gliner (= --ner), ru (pip install veil-proxy[ru]) or module:Class; "
+                        "default $VEIL_DETECTOR, then \"detector\" in config.json")
     s.add_argument("--capture", metavar="DIR", help="write each upstream payload + reply (tokens only) to DIR")
     s.add_argument("--openai-upstream", metavar="URL",
                    help="OpenAI-format upstream for /chat/completions (e.g. https://api.deepseek.com)")
@@ -420,6 +424,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(found)} identity values learned", file=sys.stderr)
     elif args.cmd in ("reveal", "share"):
         text = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
+        spec = detectors.configured(getattr(args, "detector", None), config=state.config())
+        if args.cmd == "share" and spec:
+            veil.ner = detectors.load(spec)
         sys.stdout.write(veil.rehydrate(text) if args.cmd == "reveal" else veil.redact(text, free_text=True))
     elif args.cmd == "redact":
         sys.stdout.write(veil.redact(sys.stdin.read()))
@@ -428,9 +435,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "proxy":
         from .proxy import serve
         from .reseed import warm
-        if args.ner:
-            from .ner import GlinerDetector
-            veil.ner = GlinerDetector()
+        spec = detectors.configured(args.detector, args.ner, state.config())
+        if spec:
+            veil.ner = detectors.load(spec)
+            print(f"[veil] free-text detector: {spec}", file=sys.stderr)
         warm(veil.known)
         from .anthropic import configured_aliases
         try:

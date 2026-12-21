@@ -33,18 +33,22 @@ from ..detect import KnownValues
 _WHO = r"((customer|contact|billing|shipping|owner|person|recipient|sender|patient|employee|member|guest)_?)*"
 
 COLUMN_KINDS = [
-    ("secret", re.compile(r"password|passwd|_hash$|^hash$|token|api_?key|secret|^jwt$", re.I)),
+    ("secret", re.compile(r"password|passwd|_hash$|^hash$|token|api_?key|secret|^jwt$|пароль|токен", re.I)),
     # government / bank identifiers: direct identifiers, always pseudonymised
     ("id_number", re.compile(r"ssn|social_?security|national_?id|passport|tax_?(id|number|no)$|^tin$|^nino$|"
-                             r"driver_?s?_?licen[cs]e|^iban$|^bsn$|^cpf$|aadhaar|^nhs_?(no|number)$|^sin$", re.I)),
-    ("email", re.compile(r"e_?mail", re.I)),
-    ("username", re.compile(r"^(user_?name|login|handle|screen_?name|nick(name)?|alias(es)?)$", re.I)),
-    ("first_name", re.compile(rf"^{_WHO}(first|given)_?name$", re.I)),
-    ("last_name", re.compile(rf"^{_WHO}(last|family|sur)_?name$", re.I)),
-    ("name", re.compile(rf"^{_WHO}((full|display|real|legal)_?)?name$", re.I)),
-    ("phone", re.compile(r"phone|mobile|^tel(ephone)?$|^fax$|^cell$", re.I)),
-    ("ipv4", re.compile(r"(^|_)ip(_?addr(ess)?)?$", re.I)),        # before address: ip_address
-    ("address", re.compile(r"^(?!(?:.*_)?(?:mac|ip|e_?mail|web|url)_?addr).*address(_?line_?\d)?$|^street", re.I)),
+                             r"driver_?s?_?licen[cs]e|^iban$|^bsn$|^cpf$|aadhaar|^nhs_?(no|number)$|^sin$"
+                             # Russian: ИНН, СНИЛС, ОГРН(ИП), паспорт, полис ОМС, банковские счета и карты
+                             r"|инн|снилс|огрн|паспорт|полис|^(inn|snils|ogrn|ogrnip|oms)$|р_?/_?с$|расч\w*_?сч[её]т"
+                             r"|корр?\w*_?сч[её]т|bank_?account|account_?number|card_?number|номер_?карты", re.I)),
+    ("email", re.compile(r"e_?mail|почт", re.I)),
+    ("username", re.compile(r"^(user_?name|login|handle|screen_?name|nick(name)?|alias(es)?|логин|ник)$", re.I)),
+    ("first_name", re.compile(rf"^{_WHO}(first|given|middle)_?name$|^(patronymic|имя|отчество)$", re.I)),
+    ("last_name", re.compile(rf"^{_WHO}(last|family|sur)_?name$|^фамилия$", re.I)),
+    ("name", re.compile(rf"^{_WHO}((full|display|real|legal)_?)?name$|^(фио|fio|ф_?и_?о|полное_?имя)$", re.I)),
+    ("phone", re.compile(r"phone|mobile|^tel(ephone)?$|^fax$|^cell$|телефон|^тел\.?$|мобильн", re.I)),
+    ("ipv4", re.compile(r"(^|_)ip(_?addr(ess)?|_?адрес)?$", re.I)),        # before address: ip_address
+    ("address", re.compile(r"^(?!(?:.*_)?(?:mac|ip|e_?mail|web|url)_?addr).*address(_?line_?\d)?$|^street"
+                          r"|^(?!.*(?:ip|почт|mail|сайт))\w*адрес", re.I)),
 ]
 KINDS = {k for k, _ in COLUMN_KINDS}
 IDENTITY_KINDS = {"email", "username", "name", "first_name", "last_name"}
@@ -191,11 +195,11 @@ def extract(record: dict, path: str) -> list[Any]:
 # Quasi-identifiers: harmless alone, identifying in combination or when rare (a ZIP code,
 # a birth date and a gender single out most people). Only planned on person records.
 QUASI_COLUMNS = [
-    ("dob", re.compile(r"(^|_)(dob|birth_?date|date_?of_?birth|birthday|born_?on)$", re.I)),
-    ("postal_code", re.compile(r"(^|_)(zip(_?code)?|postal_?code|post_?code|plz)$", re.I)),
-    ("city", re.compile(r"(^|_)(city|town|locality)(_?name)?$", re.I)),
-    ("company", re.compile(r"(^|_)(company(_?name)?|employer|organi[sz]ation(_?name)?|org_?name|business_?name)$", re.I)),
-    ("job_title", re.compile(r"(^|_)(job_?title|title|occupation|position|designation)$", re.I)),
+    ("dob", re.compile(r"(^|_)(dob|birth_?date|date_?of_?birth|birthday|born_?on)$|дата_?рождения|^д_?р$", re.I)),
+    ("postal_code", re.compile(r"(^|_)(zip(_?code)?|postal_?code|post_?code|plz)$|^(почтовый_)?индекс$", re.I)),
+    ("city", re.compile(r"(^|_)(city|town|locality)(_?name)?$|^(город|населенный_пункт|населённый_пункт)$", re.I)),
+    ("company", re.compile(r"(^|_)(company(_?name)?|employer|organi[sz]ation(_?name)?|org_?name|business_?name)$|^(компания|организация|работодатель|место_работы)$", re.I)),
+    ("job_title", re.compile(r"(^|_)(job_?title|title|occupation|position|designation)$|^(должность|профессия)$", re.I)),
 ]
 
 

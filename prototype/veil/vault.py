@@ -32,6 +32,17 @@ CREATE TABLE IF NOT EXISTS retired (
 """
 
 
+def phone_ru_forms(value: str, token: str) -> list[tuple[str, str]]:
+    """Code normalises phone numbers: +79161234567, 79161234567, 89161234567, 9161234567.
+    The same forms of the pseudonym map to the same forms of the real number, so a value the
+    model computed from the pseudonym comes back as the one the code computes from the real one."""
+    real = "".join(c for c in value if c.isdigit())[-10:]
+    fake = "".join(c for c in token if c.isdigit())[-10:]
+    if len(real) != 10 or len(fake) != 10:
+        return []
+    return [(p + real, p + fake) for p in ("+7", "7", "8", "")]
+
+
 class Vault:
     def __init__(self, path: str = ":memory:", secret: bytes = b"veil-dev-secret", cipher=None):
         self.secret = secret
@@ -127,12 +138,16 @@ class Vault:
                 break
         if token is None or token in self._by_token:  # pragma: no cover
             raise RuntimeError(f"could not allocate token for {kind}")
-        self._insert(kind, value, token, group)
+        pairs = [(value, token)] + (phone_ru_forms(value, token) if kind == "phone_ru" else [])
+        for v, t in pairs:
+            if (kind, v) in self._by_value or t in self._by_token:
+                continue
+            self._insert(kind, v, t, group)
+            self._by_token[t] = v
+            self._by_value[(kind, v)] = t
+            self._group_of[t] = group
         self._db.commit()
         self._last_rowid = max(self._last_rowid, self._db.execute("SELECT last_insert_rowid()").fetchone()[0])
-        self._by_token[token] = value
-        self._by_value[key] = token
-        self._group_of[token] = group
         self.version += 1
         return token
 

@@ -23,7 +23,9 @@ ANCHOR = 6
 
 
 def _is_word(ch: str) -> bool:
-    return ch == "_" or (ch.isascii() and ch.isalnum())
+    # Cyrillic letters are word characters too: "Иванов" must not match inside "Ивановский"
+    # (the case forms of a Russian name are seeded instead, see detect.KnownValues.add)
+    return ch == "_" or (ch.isascii() and ch.isalnum()) or "\u0400" <= ch <= "\u04ff"
 
 
 class Matcher:

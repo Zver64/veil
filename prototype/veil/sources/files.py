@@ -9,6 +9,7 @@ as databases apply, so `fixtures/users.json` and the dev DB share pseudonyms.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 from typing import Iterable
@@ -32,12 +33,25 @@ def _ext(v):
     return v
 
 
+def _csv_rows(path: str) -> list[dict]:
+    """Excel and 1C exports on Russian Windows are `;`-separated and often cp1251: the
+    delimiter is read off the header line, the encoding is UTF-8 (with or without BOM) or cp1251."""
+    raw = open(path, "rb").read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1251", errors="replace")
+    header = text.split("\n", 1)[0]
+    delimiter = max((",", ";", "\t", "|"), key=header.count)
+    return list(csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter))
+
+
 def _records(path: str) -> dict[str, list[dict]]:
     name = os.path.splitext(os.path.basename(path))[0]
     ext = os.path.splitext(path)[1].lower()
+    if ext == ".csv":
+        return {name: _csv_rows(path)}
     with open(path, encoding="utf-8", errors="replace") as f:
-        if ext == ".csv":
-            return {name: list(csv.DictReader(f))}
         text = f.read()
     if ext in (".jsonl", ".ndjson"):
         return {name: [_ext(json.loads(line)) for line in text.splitlines() if line.strip()]}
