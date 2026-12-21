@@ -1,4 +1,4 @@
-"""The window: protection switch, the address to paste into the harness, where requests go,
+"""The window: the mode switch (redacting or direct), the address to paste into the harness, where requests go,
 client data, and the journal. Closing the window keeps veil running in the tray (Windows)."""
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from .icon import image
 
 STATUS_TEXT = {
     "loading": ("Запуск… загружается русский детектор", "#8a8a8a"),
-    "off": ("Защита выключена: программа не сможет обратиться к модели", "#8a8a8a"),
-    "on": ("Защита включена", "#1f8a3b"),
+    "on": ("Режим: обезличивание", "#1f8a3b"),
+    "direct": ("Режим: напрямую, без обезличивания", "#d35400"),
     "error": ("Ошибка", "#c0392b"),
 }
 FILE_TYPES = [("Данные клиентов", "*.xlsx *.csv *.json *.jsonl"), ("Все файлы", "*.*")]
@@ -47,7 +47,7 @@ class Window:
         pad = {"padx": 12, "pady": 6}
         top = ttk.Frame(self.root)
         top.pack(fill="x", **pad)
-        self.toggle = ttk.Button(top, text="Включить защиту", command=self._toggle, width=22)
+        self.toggle = ttk.Button(top, text="Отправлять напрямую", command=self._toggle, width=26)
         self.toggle.pack(side="left")
         self.status = tk.Label(top, text="", anchor="w", font=("Segoe UI", 11, "bold"))
         self.status.pack(side="left", padx=12, fill="x", expand=True)
@@ -71,8 +71,8 @@ class Window:
         ttk.Button(portrow, text="Сменить", command=self._port_changed).pack(side="left", padx=6)
         self._wrapping(ttk.Label(conn, foreground="#666", justify="left",
                                  text="Вставьте адрес в настройки программы, через которую работаете с ChatGPT "
-                                      "(например, openai_base_url в Codex). Пока защита выключена, программа "
-                                      "не сможет обратиться к модели.")).grid(row=3, column=0, columnspan=3, sticky="we", padx=8, pady=(0, 8))
+                                      "(например, openai_base_url в Codex). Программа работает через Veil в обоих режимах: "
+                                      "в режиме «напрямую» запросы просто не обезличиваются.")).grid(row=3, column=0, columnspan=3, sticky="we", padx=8, pady=(0, 8))
         conn.columnconfigure(1, weight=1)
 
         data = ttk.LabelFrame(self.root, text="Данные клиентов")
@@ -96,8 +96,9 @@ class Window:
                         command=lambda: self.core.set_journal(self.journal_on.get())).pack(side="left")
         ttk.Button(bar, text="Очистить", command=self.core.clear_journal).pack(side="left", padx=8)
         self._wrapping(ttk.Label(log, foreground="#666", justify="left",
-                                 text="В журнал пишется только то, что ушло наружу: с подстановками вместо данных. "
-                                      "Нажмите на строку, чтобы увидеть запрос.")).pack(fill="x", padx=8, pady=(4, 0))
+                                 text="Журнал показывает оба конца: что пришло от программы и что ушло модели, "
+                                      "что ответила модель и что вернулось в программу. Он хранится только в памяти: "
+                                      "«Очистить» и выход из Veil стирают его. Нажмите на строку, чтобы увидеть запрос.")).pack(fill="x", padx=8, pady=(4, 0))
         split = ttk.PanedWindow(log, orient="vertical")
         split.pack(fill="both", expand=True, padx=8, pady=8)
         cols = ("at", "transport", "status", "replaced")
@@ -119,7 +120,7 @@ class Window:
     # -- actions ----------------------------------------------------------------------
 
     def _toggle(self) -> None:
-        threading.Thread(target=self.core.stop if self.core.status == "on" else self.core.start, daemon=True).start()
+        self.core.set_redacting(not self.core.redacting)
 
     def _target_changed(self, _event=None) -> None:
         label = self.target.get()
@@ -128,8 +129,12 @@ class Window:
 
     def _port_changed(self) -> None:
         try:
-            self.core.set_port(int(self.port.get()))
-        except (ValueError, RuntimeError) as e:
+            port = int(self.port.get())
+        except ValueError:
+            return messagebox.showerror("Порт", "порт должен быть числом")
+        try:
+            self.core.set_port(port)
+        except ValueError as e:
             messagebox.showerror("Порт", str(e))
 
     def _copy(self) -> None:
@@ -172,13 +177,18 @@ class Window:
             return
         idx = self.table.index(sel[0])
         entries = list(self.core.journal)
-        if idx < len(entries):
-            e = entries[idx]
-            self.detail.delete("1.0", "end")
-            head = f"{e.at}  {e.transport}  {e.path}  {e.status}\n"
-            if e.findings:
-                head += f"Проверка на выходе: {len(e.findings)} замечаний\n"
-            self.detail.insert("1.0", head + "\nУшло наружу:\n" + e.sent)
+        if idx >= len(entries):
+            return
+        e = entries[idx]
+        parts = [f"{e.at}  {e.transport}  {e.path}  {e.status}"]
+        if e.findings:
+            parts.append(f"Проверка на выходе: {len(e.findings)} замечаний")
+        for title, text in (("ПРИШЛО ОТ ПРОГРАММЫ", e.incoming), ("УШЛО МОДЕЛИ", e.outgoing),
+                            ("ОТВЕТ МОДЕЛИ", e.model_reply), ("ВЕРНУЛОСЬ В ПРОГРАММУ", e.returned)):
+            if text:
+                parts.append(f"── {title} ──\n{text}")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", "\n\n".join(parts))
 
     # -- refresh ----------------------------------------------------------------------
 
@@ -194,15 +204,14 @@ class Window:
         if c.status == "error":
             text = f"Ошибка: {c.error}"
         self.status.config(text=text, fg=color)
-        self.toggle.config(text="Выключить защиту" if c.status == "on" else "Включить защиту",
-                           state="disabled" if c.status == "loading" else "normal")
+        self.toggle.config(text="Отправлять напрямую" if c.redacting else "Включить обезличивание",
+                           state="normal" if c.status in ("on", "direct") else "disabled")
         self.target.set(TARGETS[c.target]["label"])
         for entry, value in ((self.address, c.address()), (self.port, str(c.port))):
             entry.config(state="normal")
             entry.delete(0, "end")
             entry.insert(0, value)
         self.address.config(state="readonly")
-        self.port.config(state="disabled" if c.status == "on" else "normal")
         self.sources.delete(0, "end")
         for s in c.sources():
             self.sources.insert("end", s)

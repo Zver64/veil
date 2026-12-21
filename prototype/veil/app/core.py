@@ -1,7 +1,7 @@
-"""What the window controls: the proxy, the client data and the journal. No tkinter here.
+"""What the window controls: the proxy, the mode, the client data and the journal. No tkinter here.
 
-The proxy runs in this process. Protection off means the proxy is stopped: the harness then
-cannot reach the model at all, so nothing ever goes out unredacted.
+The proxy runs in this process for as long as the app runs. The mode decides what it does:
+redacting (client data replaced before it leaves) or direct (requests pass through unchanged).
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -38,15 +39,46 @@ KIND_LABELS = {
 }
 
 
+DATA_URL = re.compile(r"^data:([\w.+/-]+)?(?:;[^,]*)?,")
+ATTACHMENT_KEYS = {"image_url", "file_data", "data", "input_audio", "b64_json"}
+
+
+def _size(n: int) -> str:
+    return f"{n / 1048576:.1f} МБ" if n >= 1048576 else f"{max(1, n // 1024)} КБ"
+
+
+def strip_attachments(v):
+    """The journal shows attachments (images, files, audio) as a note, never their contents."""
+    if isinstance(v, dict):
+        return {k: (_note(x) if k in ATTACHMENT_KEYS and isinstance(x, str) and len(x) > 256 else strip_attachments(x))
+                for k, x in v.items()}
+    if isinstance(v, list):
+        return [strip_attachments(x) for x in v]
+    if isinstance(v, str) and DATA_URL.match(v):
+        return _note(v)
+    return v
+
+
+def _note(s: str) -> str:
+    m = DATA_URL.match(s)
+    kind = (m.group(1) if m and m.group(1) else "файл")
+    payload = s[m.end():] if m else s
+    return f"[вложение: {kind}, {_size(len(payload) * 3 // 4)}]"
+
+
 @dataclass
 class Entry:
-    """One request in the journal. `sent` is what left the computer: pseudonyms only."""
+    """One request in the journal, both ends of it: what the program sent and what left the
+    computer, what the model answered and what the program got back. Kept in memory only."""
     at: str
     transport: str
     path: str
     status: str
     replaced: dict[str, int]
-    sent: str
+    incoming: str = ""
+    outgoing: str = ""
+    model_reply: str = ""
+    returned: str = ""
     findings: list = field(default_factory=list)
 
 
@@ -57,7 +89,8 @@ class Core:
         self.veil = None
         self.server = None
         self.thread = None
-        self.status = "loading"  # loading | off | on | error
+        self.status = "loading"  # loading | on (redacting) | direct (no redaction) | error
+        self.redacting = True
         self.error = ""
         self.journal: collections.deque[Entry] = collections.deque(maxlen=JOURNAL_SIZE)
         self.journal_on = bool(self._settings().get("journal", False))
@@ -87,21 +120,14 @@ class Core:
         return f"http://127.0.0.1:{self.port}{TARGETS[self.target]['path']}"
 
     def set_port(self, port: int) -> None:
-        if self.status == "on":
-            raise RuntimeError("выключите защиту, чтобы сменить порт")
         if not 1024 <= port <= 65535:
             raise ValueError("порт должен быть от 1024 до 65535")
         self._save_settings(port=port)
-        self.on_change()
+        self._restart()
 
     def set_target(self, target: str) -> None:
-        was_on = self.status == "on"
-        if was_on:
-            self.stop()
         self._save_settings(target=target)
-        if was_on:
-            self.start()
-        self.on_change()
+        self._restart()
 
     def set_journal(self, on: bool) -> None:
         self.journal_on = on
@@ -111,55 +137,52 @@ class Core:
     # -- startup ----------------------------------------------------------------------
 
     def load(self) -> None:
-        """Open the vault and load the Russian detector (a few seconds), then switch protection on."""
+        """Open the vault, load the Russian detector (a few seconds) and start the proxy."""
         try:
             self.veil = state.load()
             self.veil.ner = detectors.load("ru")
             warm(self.veil.known)
-            self.status = "off"
-            self.on_change()
-            if self._settings().get("protection", True):
-                self.start()
+            self.redacting = bool(self._settings().get("redacting", True))
+            self._serve()
         except Exception as e:
             self.status, self.error = "error", f"не удалось запустить: {type(e).__name__}: {e}"
             self.on_change()
 
-    # -- protection -------------------------------------------------------------------
+    # -- proxy and mode ---------------------------------------------------------------
 
-    def start(self) -> None:
+    def set_redacting(self, on: bool) -> None:
+        """The mode switch. The proxy keeps running either way: with redaction off, requests and
+        replies pass through unchanged, so the harness keeps working."""
+        self.redacting = on
+        self._save_settings(redacting=on)
+        if self.status in ("on", "direct"):
+            self.status = "on" if on else "direct"
+        self.on_change()
+
+    def _serve(self) -> None:
         import httpx
         with self.lock:
-            if self.status == "on" or self.veil is None:
-                return
             t = TARGETS[self.target]
             client = httpx.Client(timeout=httpx.Timeout(600, connect=10))
             handler = make_handler(self.veil, Policy(), t["upstream"], client, observer=self._observe,
-                                   openai_upstream=t["upstream"])
+                                   openai_upstream=t["upstream"], redacting=lambda: self.redacting)
             try:
                 self.server = LocalHTTPServer(("127.0.0.1", self.port), handler)
             except OSError as e:
                 self.status, self.error = "error", f"порт {self.port} занят другой программой ({e.strerror})"
                 self.on_change()
                 return
-            self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-            self.thread.start()
-            self.status, self.error = "on", ""
-        self._save_settings(protection=True)
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            self.status, self.error = ("on" if self.redacting else "direct"), ""
         self.on_change()
 
-    def stop(self) -> None:
-        with self.lock:
-            if self.server is not None:
-                self.server.shutdown()
-                self.server.server_close()
-                self.server = None
-            if self.status == "on":
-                self.status = "off"
-        self._save_settings(protection=False)
-        self.on_change()
+    def _restart(self) -> None:
+        if self.veil is None:
+            return self.on_change()
+        self.stop_for_exit()
+        self._serve()
 
     def stop_for_exit(self) -> None:
-        """Quit: stop the proxy but keep the saved switch, so protection comes back on next start."""
         with self.lock:
             if self.server is not None:
                 self.server.shutdown()
@@ -205,15 +228,27 @@ class Core:
         self.on_change()
 
     def _observe(self, exch: dict) -> None:
-        if not self.journal_on or exch.get("sent") is None and exch.get("status") is None:
+        if not self.journal_on:
             return
-        sent = json.dumps(exch.get("sent"), ensure_ascii=False, indent=2) if exch.get("sent") is not None else ""
+        dump = lambda v: "" if v is None else (strip_attachments(v) if isinstance(v, str) else
+                                               json.dumps(strip_attachments(v), ensure_ascii=False, indent=2))
+        transport = "WebSocket" if exch.get("transport") == "websocket" else "HTTPS"
+        if exch.get("passthrough"):
+            body = dump(exch.get("sent"))
+            self.journal.appendleft(Entry(
+                at=time.strftime("%H:%M:%S"), transport=transport, path=exch.get("path", ""), status="напрямую",
+                replaced={}, incoming=body, outgoing=body,
+                model_reply="(в режиме «напрямую» ответ передаётся без разбора)"))
+            return self.on_change()
         status = exch.get("status")
         status = "отправлен" if status in (101, 200) else ("заблокирован" if status == "blocked by veil" else str(status))
+        sent, view = dump(exch.get("sent")), exch.get("model_view")
+        reply = dump(view)
         self.journal.appendleft(Entry(
-            at=time.strftime("%H:%M:%S"), transport="WebSocket" if exch.get("transport") == "websocket" else "HTTPS",
-            path=exch.get("path", ""), status=status, replaced=self._replaced(sent),
-            sent=sent, findings=exch.get("findings") or []))
+            at=time.strftime("%H:%M:%S"), transport=transport, path=exch.get("path", ""), status=status,
+            replaced=self._replaced(sent), incoming=dump(exch.get("original")), outgoing=sent,
+            model_reply=reply, returned=self.veil.rehydrate(reply) if reply else "",
+            findings=exch.get("findings") or []))
         self.on_change()
 
     def _replaced(self, sent: str) -> dict[str, int]:

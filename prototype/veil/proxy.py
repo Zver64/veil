@@ -76,8 +76,10 @@ def _strings(node):
 def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client, log=sys.stderr,
                  observer=None, openai_upstream: str | None = None, bedrock_upstream: str | None = None,
                  vertex_upstream: str | None = None, foundry_upstream: str | None = None,
-                 anthropic_aws_upstream: str | None = None):
-    """`observer(exchange)` (optional) receives one dict per request: path, safe headers,
+                 anthropic_aws_upstream: str | None = None, redacting=None):
+    """`redacting()` (optional) is False while protection is switched off: requests and replies
+    then pass through unchanged (the Windows app's switch).
+    `observer(exchange)` (optional) receives one dict per request: path, safe headers,
     `original` body, `sent` body (exact upstream payload), `model_view` (the model's
     reply before rehydration), status, findings and timings. For audits and tests."""
     guard = Guard(veil)
@@ -184,9 +186,12 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
                 if observer:
                     observer(exch)
 
+            def rewriter():
+                return ResponsesStreamRewriter(veil, self.pol) if redacting is None or redacting() \
+                    else wsrelay.Passthrough()
+
             wsrelay.relay(self, wsrelay.ws_url(openai_upstream, path),
-                          wsrelay.Policy(self._redact_ws_message, lambda: ResponsesStreamRewriter(veil, self.pol),
-                                         on_response), log)
+                          wsrelay.Policy(self._redact_ws_message, rewriter, on_response), log)
 
         def _redact_ws_message(self, body: dict) -> dict:
             """One client message of the WebSocket: the same pipeline as an HTTPS request."""
@@ -195,6 +200,9 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
                     "model_view": None, "status": None, "findings": [], "veil_ms": 0.0, "upstream_ms": 0.0,
                     "headers": {k.lower(): v for k, v in self.headers.items() if k.lower() == "user-agent"}}
             kind = body.get("type")
+            if redacting is not None and not redacting():  # protection off: sent unchanged
+                exch.update(passthrough=True, original=None, sent=body)
+                return exch
             veil.vault.refresh()
             before = veil.vault.version
             if kind == "response.create":
@@ -225,7 +233,7 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
             try:
                 self._exchange(raw, exch)
             finally:
-                if observer and exch["original"] is not None:
+                if observer and (exch["original"] is not None or exch.get("passthrough")):
                     observer(exch)
 
         def _exchange(self, raw: bytes | None, exch: dict):
@@ -242,6 +250,13 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
             api = "anthropic" if path.split("?")[0].startswith("/v1/messages") else \
                 ("chat" if is_chat_path(path) else ("responses" if is_responses_path(path) else cloud.route(path)))
             is_messages = api is not None
+            if redacting is not None and not redacting():
+                exch["passthrough"], is_messages = True, False
+                if raw and api is not None:  # for the app's journal: what went out, unchanged
+                    try:
+                        exch["original"] = exch["sent"] = json.loads(raw)
+                    except ValueError:
+                        pass
             target = provider_upstream or {"chat": openai_upstream, "responses": openai_upstream,
                                            "bedrock": bedrock_upstream, "vertex": vertex_upstream}.get(api, upstream)
             if api in ("chat", "responses", "bedrock", "vertex") and not target:
@@ -310,7 +325,13 @@ def make_handler(veil: Veil, policy: Policy, upstream: str, client: httpx.Client
                 for k, v in resp.headers.items():
                     if k.lower() not in HOP:
                         self.send_header(k, v)
-                if api == "bedrock" and resp.status_code == 200 and "eventstream" in ctype:
+                if exch.get("passthrough") and ("event-stream" in ctype or "eventstream" in ctype):
+                    self.send_header("transfer-encoding", "chunked")
+                    self.end_headers()
+                    for data in resp.iter_raw():
+                        self._chunk(data)
+                    self._chunk(b"")
+                elif api == "bedrock" and resp.status_code == 200 and "eventstream" in ctype:
                     self.send_header("transfer-encoding", "chunked")
                     self.end_headers()
                     exch["model_view"] = self._relay_eventstream(resp)

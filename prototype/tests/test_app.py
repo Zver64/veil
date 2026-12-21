@@ -71,7 +71,7 @@ def core(tmp_path, monkeypatch):
 
 def test_protection_journal_and_client_data(core, tmp_path):
     c, seen = core
-    assert c.status == "on" and c.address().endswith("/backend-api/codex")
+    assert c.status == "on" and c.redacting and c.address().endswith("/backend-api/codex")
     path = tmp_path / "клиенты.xlsx"
     _xlsx(path)
     c.add_sources([str(path)])
@@ -83,12 +83,26 @@ def test_protection_journal_and_client_data(core, tmp_path):
     assert r.status_code == 200
     assert NAME not in seen[0] and "557 53 18" not in seen[0] and INN not in seen[0]
     entry = c.journal[0]
-    assert entry.status == "отправлен" and NAME not in entry.sent
+    assert entry.status == "отправлен" and NAME in entry.incoming and NAME not in entry.outgoing
     assert entry.replaced.get("ФИО") == 1 and entry.replaced.get("телефон") == 1 and entry.replaced.get("ИНН") == 1
 
-    c.stop()  # protection off: the harness cannot reach the model at all
-    with pytest.raises(httpx.ConnectError):
-        httpx.post(c.address() + "/responses", json=body, trust_env=False)
+    c.set_redacting(False)  # direct mode: the harness keeps working, nothing is replaced
+    assert c.status == "direct"
+    r = httpx.post(c.address() + "/responses", json=body, trust_env=False)
+    assert r.status_code == 200 and NAME in seen[1] and INN in seen[1]
+    assert c.journal[0].status == "напрямую" and NAME in c.journal[0].outgoing
+    c.set_redacting(True)
+    httpx.post(c.address() + "/responses", json=body, trust_env=False)
+    assert NAME not in seen[2]
 
     c.remove_source(str(path))
     assert c.sources() == [] and c.known_count() == 0
+
+
+def test_journal_keeps_attachments_out():
+    from veil.app.core import strip_attachments
+    image = "data:image/png;base64," + "A" * 40000
+    body = {"input": [{"type": "message", "content": [{"type": "input_text", "text": "смотри"},
+                                                       {"type": "input_image", "image_url": image}]}]}
+    out = json.dumps(strip_attachments(body), ensure_ascii=False)
+    assert "AAAA" not in out and "[вложение: image/png, 29 КБ]" in out and "смотри" in out

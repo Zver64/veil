@@ -40,6 +40,16 @@ class Policy:
         self.redact, self.rewriter, self.on_response = redact, rewriter, on_response
 
 
+class Passthrough:
+    """Rewriter while protection is off: events reach the client unchanged."""
+
+    def __init__(self):
+        self.view: dict = {}
+
+    def feed(self, event: dict) -> list[dict]:
+        return [event]
+
+
 def relay(handler, target: str, policy: Policy, log) -> None:
     """Serve one WebSocket on the socket of `handler` (a BaseHTTPRequestHandler whose request
     line and headers are already parsed) and relay it to `target`."""

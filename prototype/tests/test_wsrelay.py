@@ -91,3 +91,33 @@ def test_unreadable_message_closes_the_connection(relay):
         with pytest.raises(ConnectionClosed):
             ws.recv(timeout=10)
     assert seen == []
+
+
+def test_direct_mode_passes_messages_unchanged(tmp_path, monkeypatch):
+    """With redaction switched off (the app's direct mode) the WebSocket still works, unchanged."""
+    monkeypatch.setenv("VEIL_HOME", str(tmp_path))
+    known = KnownValues()
+    known.add(NAME, "name")
+    veil = Veil(Vault(":memory:", b"test-secret"), known)
+    seen = []
+
+    def upstream(ws):
+        for msg in ws:
+            seen.append(msg)
+            ws.send(json.dumps({"type": "response.completed", "response": {"id": "r1", "output": []}}))
+
+    up = serve(upstream, "127.0.0.1", 0)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{up.socket.getsockname()[1]}"
+    px = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
+        veil, Policy(), base, httpx.Client(trust_env=False), log=open(os.devnull, "w"), openai_upstream=base,
+        redacting=lambda: False))
+    threading.Thread(target=px.serve_forever, daemon=True).start()
+    try:
+        with connect(f"ws://127.0.0.1:{px.server_port}/backend-api/codex/responses") as ws:
+            ws.send(_create(f"Клиент {NAME}"))
+            assert json.loads(ws.recv(timeout=10))["type"] == "response.completed"
+        assert NAME in seen[0]
+    finally:
+        px.shutdown()
+        up.shutdown()

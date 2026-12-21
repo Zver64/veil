@@ -1,4 +1,4 @@
-"""Tray icon (Windows): shows the protection status; the window opens from it."""
+"""Tray icon (Windows): shows the mode (redacting or direct); the window opens from it."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pystray
 
 from .icon import image
 
-TITLES = {"on": "Veil: защита включена", "off": "Veil: защита выключена",
+TITLES = {"on": "Veil: обезличивание", "direct": "Veil: напрямую, без обезличивания",
           "loading": "Veil: запуск…", "error": "Veil: ошибка"}
 
 
