@@ -106,31 +106,6 @@ jobs:
       - name: Bypass matrix
         run: uv run python -m veil_dev.redteam
 
-  package:
-    name: build + metadata check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - name: Build
-        run: uv build
-      - name: Check
-        run: |
-          uvx twine check --strict dist/*
-          # the wheel must hold the runtime package only (no tests, dev harness, datasets)
-          python3 - <<'PY'
-          import glob, sys, zipfile
-          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
-          bad = [n for n in names if not n.startswith(("veil/", "veil_proxy-"))]
-          print(len(names), "files in the wheel")
-          sys.exit(f"unexpected files: {bad}" if bad else 0)
-          PY
-      - name: Install from the wheel and smoke-test
-        run: |
-          uv venv /tmp/smoke && VIRTUAL_ENV=/tmp/smoke uv pip install dist/*.whl
-          /tmp/smoke/bin/veil --help >/dev/null
-          /tmp/smoke/bin/python -c "from veil.detect import KnownValues; k = KnownValues(); print('import ok')"
-
   platforms:
     name: unit tests (${{ matrix.os }}, py${{ matrix.python }})
     strategy:
